@@ -335,93 +335,217 @@ function buildStaticSceneData() {
 const SCENE_DATA = buildStaticSceneData();
 
 /**
- * Draw Flying Santa's Sleigh & Two Glowing Golden Reindeer in 3D orbit around the upper tree!
+ * C1-continuous 3D flight path in screen-aligned coordinates (before baseYaw counter-rotation):
+ * - u in [0.00, 0.22]: Smooth swoop IN from off-screen left along tangent to front of tree
+ * - u in [0.22, 0.78]: Exactly 1 full 360° orbit around the Christmas tree (front -> right -> behind -> left -> front)
+ * - u in [0.78, 1.00]: Smooth tangent detachment climbing UP and OUT off-screen right
  */
-function drawSantaSleigh3D(proj, orbitAngle, timeSec) {
-  const orbitR = 2.58;
-  const baseY = 1.15 + Math.sin(timeSec * 2.0) * 0.16;
+const SLEIGH_ORBIT_R = 2.48;
+const SLEIGH_ORBIT_Y = 1.12;
+const SLEIGH_ENTRY_END = 0.22;
+const SLEIGH_EXIT_START = 0.78;
+// Exact speed-matched tangent travel distance so there is zero speed jerk entering/exiting the circle
+const SLEIGH_TANGENT_DIST =
+  ((TAU * SLEIGH_ORBIT_R) / (SLEIGH_EXIT_START - SLEIGH_ENTRY_END)) * SLEIGH_ENTRY_END;
+const SLEIGH_START_T = 0.48;
+const SLEIGH_END_T = 0.96;
 
-  // Tangent direction along circular orbit
-  const cx = Math.cos(orbitAngle) * orbitR;
-  const cz = Math.sin(orbitAngle) * orbitR;
-  const tx = -Math.sin(orbitAngle); // forward tangent
-  const tz = Math.cos(orbitAngle);
-  const rx = Math.cos(orbitAngle);  // outward radial
-  const rz = Math.sin(orbitAngle);
+function evaluateSleighLocal(u) {
+  if (u < SLEIGH_ENTRY_END) {
+    const s = u / SLEIGH_ENTRY_END; // may be < 0 for trailing stardust
+    const rem = 1 - s;
+    return [
+      -SLEIGH_TANGENT_DIST * rem,
+      SLEIGH_ORBIT_Y + 0.78 * rem * rem,
+      -SLEIGH_ORBIT_R,
+    ];
+  }
 
-  const place = (fwd, up, side, ch, r, g, b, bloom = 225) => {
-    const wx = cx + tx * fwd * 1.28 + rx * side * 1.25;
-    const wy = baseY + up * 1.25;
-    const wz = cz + tz * fwd * 1.28 + rz * side * 1.25;
+  if (u <= SLEIGH_EXIT_START) {
+    const s = (u - SLEIGH_ENTRY_END) / (SLEIGH_EXIT_START - SLEIGH_ENTRY_END);
+    const theta = -Math.PI * 0.5 + s * TAU; // -90° (front) -> 0° (right) -> +90° (behind) -> 180° (left) -> 270° (front)
+    return [
+      Math.cos(theta) * SLEIGH_ORBIT_R,
+      SLEIGH_ORBIT_Y + Math.sin(s * TAU) * 0.2,
+      Math.sin(theta) * SLEIGH_ORBIT_R,
+    ];
+  }
+
+  const s = (u - SLEIGH_EXIT_START) / (1 - SLEIGH_EXIT_START);
+  return [
+    SLEIGH_TANGENT_DIST * s,
+    SLEIGH_ORBIT_Y + 1.05 * s * s,
+    -SLEIGH_ORBIT_R,
+  ];
+}
+
+/**
+ * Sample sleigh path converted into tree-world space (counter-rotated by -baseYaw so
+ * entry is always from screen-left and exit is always to screen-right, while still
+ * orbiting in full 3D if the user manually drags the camera).
+ */
+function sampleSleighWorld(u, baseYaw) {
+  const [lx, ly, lz] = evaluateSleighLocal(u);
+  const c = Math.cos(baseYaw);
+  const s = Math.sin(baseYaw);
+  return [lx * c - lz * s, ly, lx * s + lz * c];
+}
+
+function getSleighFrame(u, baseYaw) {
+  const pos = sampleSleighWorld(u, baseYaw);
+  const prev = sampleSleighWorld(u - 0.002, baseYaw);
+  const next = sampleSleighWorld(u + 0.002, baseYaw);
+
+  let tx = next[0] - prev[0];
+  let ty = next[1] - prev[1];
+  let tz = next[2] - prev[2];
+  const tLen = Math.hypot(tx, ty, tz) || 1;
+  tx /= tLen;
+  ty /= tLen;
+  tz /= tLen;
+
+  // Horizontal side vector
+  let sx = tz;
+  let sz = -tx;
+  const sLen = Math.hypot(sx, sz) || 1;
+  sx /= sLen;
+  sz /= sLen;
+
+  // Local up vector (forward x side) so Santa & reindeer stay upright around the full 360° orbit
+  const ux = ty * sz;
+  const uy = tz * sx - tx * sz;
+  const uz = -ty * sx;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+
+  return {
+    pos,
+    fwd: [tx, ty, tz],
+    side: [sx, 0, sz],
+    up: [ux / uLen, uy / uLen, uz / uLen],
+  };
+}
+
+/**
+ * Draw Flying Santa's Sleigh & Two Galloping Golden Reindeer following the exact 3D curve!
+ */
+function drawSantaSleigh3D(proj, flightU, baseYaw, timeSec) {
+  const placeOnFrame = (frame, fwd, up, side, ch, r, g, b, bloom = 225) => {
+    const wx =
+      frame.pos[0] + frame.fwd[0] * fwd + frame.up[0] * up + frame.side[0] * side;
+    const wy =
+      frame.pos[1] + frame.fwd[1] * fwd + frame.up[1] * up + frame.side[1] * side;
+    const wz =
+      frame.pos[2] + frame.fwd[2] * fwd + frame.up[2] * up + frame.side[2] * side;
     proj.plotEmissive(wx, wy, wz, ch, r, g, b, bloom, 0.006);
   };
 
-  // Golden curved sleigh runners
-  for (let i = -5; i <= 5; i++) {
-    const f = i * 0.065;
-    const curl = i >= 4 ? (i - 3) * 0.045 : 0;
-    place(f, -0.14 + curl, -0.11, '=', 255, 208, 70, 220);
-    place(f, -0.14 + curl, 0.11, '=', 255, 208, 70, 220);
+  // 1. Crimson & Gold Santa Sleigh centered at flightU
+  const sleighF = getSleighFrame(flightU, baseYaw);
+
+  // Smooth continuous golden curved runners (left & right rails)
+  for (let i = -9; i <= 9; i++) {
+    const f = i * 0.042;
+    const curl = i >= 6 ? Math.pow((i - 5) * 0.25, 1.8) * 0.14 : 0;
+    const ch = i >= 8 ? '/' : '=';
+    placeOnFrame(sleighF, f, -0.15 + curl, -0.11, ch, 255, 212, 72, 230);
+    placeOnFrame(sleighF, f, -0.15 + curl, 0.11, ch, 255, 212, 72, 230);
+  }
+  // Runner struts connecting hull to runners
+  for (const strutX of [-0.22, 0.14]) {
+    placeOnFrame(sleighF, strutX, -0.1, -0.1, '|', 255, 198, 62, 190);
+    placeOnFrame(sleighF, strutX, -0.1, 0.1, '|', 255, 198, 62, 190);
   }
 
-  // Crimson sleigh body + white fur rim + Santa silhouette
-  for (let i = -4; i <= 3; i++) {
-    const f = i * 0.065;
+  // Dense plush crimson sleigh hull + raised curved backrest + white fur rim
+  for (let i = -8; i <= 6; i++) {
+    const f = i * 0.044;
+    const isBackrest = i <= -5;
     for (const side of [-0.1, 0, 0.1]) {
-      place(f, -0.05, side, '#', 235, 38, 44, 170);
-      if (i <= 2) {
-        place(f, 0.03, side, 'W', 250, 48, 52, 185);
+      placeOnFrame(sleighF, f, -0.05, side, '#', 232, 34, 42, 175);
+      if (i <= 5) {
+        placeOnFrame(sleighF, f, 0.03, side, 'W', 250, 46, 52, 190);
+      }
+      if (isBackrest) {
+        placeOnFrame(sleighF, f, 0.11, side, '#', 235, 38, 46, 185);
       }
     }
-    place(f, 0.1, 0, '=', 255, 244, 225, 210);
-  }
-  // Santa hat & sack
-  place(-0.08, 0.18, 0, '@', 255, 65, 65, 220);
-  place(-0.18, 0.14, 0, '*', 255, 220, 120, 190);
-
-  // Glowing golden harness reins connecting sleigh to reindeer team
-  for (let r = 1; r <= 7; r++) {
-    const f = 0.25 + r * 0.11;
-    const sag = -Math.sin((r / 8) * Math.PI) * 0.05;
-    place(f, 0.02 + sag, 0, '-', 255, 212, 92, 165);
-  }
-
-  // Two glowing golden Reindeer pulling the sleigh!
-  const deerOffsets = [0.68, 1.18];
-  deerOffsets.forEach((df, idx) => {
-    const gallop = Math.sin(timeSec * 9.0 + idx * 1.8) * 0.05;
-    const dy = 0.02 + gallop;
-    // Reindeer torso
-    for (let b = -2; b <= 2; b++) {
-      place(df + b * 0.055, dy, 0, '=', 255, 188, 66, 225);
+    if (i <= 5) {
+      placeOnFrame(sleighF, f, isBackrest ? 0.17 : 0.1, 0, '=', 255, 246, 230, 215);
     }
-    // Neck & head
-    place(df + 0.14, dy + 0.08, 0, '/', 255, 200, 78, 225);
-    place(df + 0.19, dy + 0.13, 0, idx === 1 ? '*' : 'o', idx === 1 ? 255 : 255, idx === 1 ? 75 : 210, idx === 1 ? 75 : 90, 250); // Rudolph red nose on lead reindeer!
-    // Antlers
-    place(df + 0.14, dy + 0.2, -0.05, 'v', 255, 224, 120, 210);
-    place(df + 0.14, dy + 0.2, 0.05, 'v', 255, 224, 120, 210);
-    // Galloping legs
-    place(df - 0.08, dy - 0.09 - gallop, 0, '/', 255, 175, 58, 180);
-    place(df + 0.09, dy - 0.09 + gallop, 0, '\\', 255, 175, 58, 180);
-  });
+  }
+  // Golden front lantern on sleigh bow
+  placeOnFrame(sleighF, 0.3, 0.08, 0, '*', 255, 245, 155, 255);
+  // Santa silhouette (red hat + white pom-pom) & golden gift sack behind him
+  placeOnFrame(sleighF, -0.02, 0.19, 0, '@', 255, 62, 62, 225);
+  placeOnFrame(sleighF, -0.07, 0.24, 0, '.', 255, 250, 245, 220);
+  placeOnFrame(sleighF, -0.17, 0.18, 0, '%', 255, 214, 88, 200);
 
-  // Trailing golden magic stardust behind the sleigh
-  for (let s = 1; s <= 12; s++) {
-    const trailAngle = orbitAngle - s * 0.095;
-    const tr = orbitR + Math.sin(timeSec * 4 + s) * 0.1;
-    const ty = baseY - 0.05 + Math.cos(timeSec * 3.5 + s * 1.3) * 0.14;
-    const fade = 1 - s / 13;
+  // 2. Smooth Glowing Golden Harness Reins curving along the path to the lead reindeer
+  for (let r = 1; r <= 14; r++) {
+    const ru = flightU + 0.01 + r * 0.0031;
+    const rf = getSleighFrame(ru, baseYaw);
+    const sag = -Math.sin((r / 15) * Math.PI) * 0.04;
+    placeOnFrame(rf, 0, 0.03 + sag, 0, '-', 255, 216, 98, 170);
+  }
+
+  // 3. Two Sleek Galloping Golden Reindeer following the exact curve ahead of the sleigh
+  const deerList = [
+    { du: 0.03, isLead: false, phase: 0 },
+    { du: 0.056, isLead: true, phase: 2.1 },
+  ];
+
+  for (const deer of deerList) {
+    const df = getSleighFrame(flightU + deer.du, baseYaw);
+    const gallop = Math.sin(timeSec * 10.5 + deer.phase) * 0.065;
+    const dy = 0.01 + gallop * 0.6;
+
+    // Sleek golden torso (dense, no gaps)
+    for (let b = -4; b <= 4; b++) {
+      placeOnFrame(df, b * 0.038, dy, 0, '=', 255, 192, 66, 230);
+    }
+    placeOnFrame(df, -0.17, dy + 0.03, 0, '`', 255, 210, 95, 185); // tail
+    // Graceful upright neck & head
+    placeOnFrame(df, 0.16, dy + 0.06, 0, '/', 255, 204, 78, 230);
+    placeOnFrame(df, 0.2, dy + 0.12, 0, '#', 255, 210, 86, 235);
+    // Glowing red Rudolph nose on lead reindeer!
+    placeOnFrame(
+      df,
+      0.26,
+      dy + 0.12,
+      0,
+      deer.isLead ? '*' : 'o',
+      255,
+      deer.isLead ? 58 : 212,
+      deer.isLead ? 58 : 92,
+      255
+    );
+    // Branching golden antlers
+    placeOnFrame(df, 0.17, dy + 0.2, -0.05, 'v', 255, 228, 125, 215);
+    placeOnFrame(df, 0.17, dy + 0.2, 0.05, 'v', 255, 228, 125, 215);
+    // Galloping front & hind legs
+    placeOnFrame(df, -0.12, dy - 0.09 - gallop, 0, '/', 255, 178, 56, 185);
+    placeOnFrame(df, -0.16, dy - 0.15 - gallop, 0, '/', 255, 168, 48, 160);
+    placeOnFrame(df, 0.12, dy - 0.09 + gallop, 0, '\\', 255, 178, 56, 185);
+    placeOnFrame(df, 0.16, dy - 0.15 + gallop, 0, '\\', 255, 168, 48, 160);
+  }
+
+  // 4. Shimmering Golden Stardust Trail flowing behind the sleigh along the exact path
+  for (let s = 1; s <= 22; s++) {
+    const tu = flightU - 0.015 - s * 0.0055;
+    const [tx, ty, tz] = sampleSleighWorld(tu, baseYaw);
+    const fade = 1 - s / 23;
+    const jitterY = Math.sin(timeSec * 4.5 + s * 1.4) * 0.11;
+    const jitterR = Math.cos(timeSec * 3.8 + s * 1.9) * 0.09;
     const ch = s % 3 === 0 ? '*' : s % 2 === 0 ? '+' : '.';
     proj.plotEmissive(
-      Math.cos(trailAngle) * tr,
-      ty,
-      Math.sin(trailAngle) * tr,
+      tx + jitterR,
+      ty - 0.05 + jitterY,
+      tz - jitterR,
       ch,
       Math.round(255 * fade),
-      Math.round(215 * fade),
-      Math.round(95 * fade),
-      Math.round(210 * fade),
+      Math.round(218 * fade),
+      Math.round(98 * fade),
+      Math.round(230 * fade),
       0.005
     );
   }
@@ -440,15 +564,27 @@ export function getChristmas3DPhase(timeNorm) {
       labelTh: 'ระยะที่ 2 · ประดับลูกบอลสีแดง กล่องของขวัญ 3 มิติ และดาวบนยอด',
     };
   }
-  if (timeNorm < 0.6) {
+  if (timeNorm < 0.48) {
     return {
       label: 'Phase 03 · Wrapping the Golden Light Helix',
       labelTh: 'ระยะที่ 3 · ร้อยสายไฟเกลียวสีทองเรืองแสงพันรอบกิ่งสน',
     };
   }
+  if (timeNorm < 0.59) {
+    return {
+      label: 'Phase 04 · Santa Sleigh Entering Frame',
+      labelTh: 'ระยะที่ 4 · รถม้าซานต้ากับกวางเรนเดียร์บินโฉบเข้าสู่ฉาก',
+    };
+  }
+  if (timeNorm < 0.85) {
+    return {
+      label: 'Phase 05 · 360° Sleigh Orbit Around Tree',
+      labelTh: 'ระยะที่ 5 · รถม้าซานต้าบินวนรอบต้นคริสต์มาส 1 รอบเต็ม',
+    };
+  }
   return {
-    label: 'Phase 04 · 360° Cinema Wonderland & Santa Sleigh',
-    labelTh: 'ระยะที่ 4 · ต้นคริสต์มาส 3 มิติพร้อมรถเลื่อนซานต้าบินวน 360°',
+    label: 'Phase 06 · Santa Sleigh Flying Into the Night',
+    labelTh: 'ระยะที่ 6 · รถม้าซานต้าเชิดหัวบินทะยานออกจากฉาก',
   };
 }
 
@@ -460,7 +596,8 @@ export function renderChristmas3DCinema(
   clearCinemaGrid(grid);
 
   const timeSec = timeNorm * 16;
-  const yaw = timeNorm * TAU * 1.25 + 0.4 + yawOffset;
+  const baseYaw = timeNorm * TAU * 1.25 + 0.4;
+  const yaw = baseYaw + yawOffset;
   const pitch = Math.max(-0.38, Math.min(0.75, 0.14 + pitchOffset));
 
   const proj = createProjector(grid, {
@@ -485,8 +622,7 @@ export function renderChristmas3DCinema(
   const ornamentReveal = smoothstep(0.18, 0.34, timeNorm);
   const giftReveal = smoothstep(0.22, 0.36, timeNorm);
   const starReveal = smoothstep(0.26, 0.38, timeNorm);
-  const ribbonDraw = smoothstep(0.34, 0.58, timeNorm);
-  const sleighReveal = smoothstep(0.56, 0.66, timeNorm);
+  const ribbonDraw = smoothstep(0.32, 0.52, timeNorm);
 
   // 2. Reflective Floor Horizontal Scanlines
   for (const fp of SCENE_DATA.floorPts) {
@@ -683,10 +819,10 @@ export function renderChristmas3DCinema(
     }
   }
 
-  // 10. Orbiting Flying Santa's Sleigh & Golden Reindeer Team!
-  if (sleighReveal > 0.05) {
-    const sleighAngle = -timeSec * 0.58 + 1.05;
-    drawSantaSleigh3D(proj, sleighAngle, timeSec);
+  // 10. Flying Santa's Sleigh: swoops IN from left -> 1 full 360° orbit -> flies UP & OUT right!
+  if (timeNorm >= SLEIGH_START_T && timeNorm <= SLEIGH_END_T) {
+    const flightU = (timeNorm - SLEIGH_START_T) / (SLEIGH_END_T - SLEIGH_START_T);
+    drawSantaSleigh3D(proj, flightU, baseYaw, timeSec);
   }
 
   // 11. 3D Falling Winter Snowflakes
@@ -720,12 +856,12 @@ export const christmasTree3DArtwork = {
   category: '3D Cinema',
   tags: ['3d-hd', 'bloom', 'christmas', 'interactive'],
   description:
-    'ต้นคริสต์มาส 3 มิติความละเอียดสูง 152×76 พร้อมพุ่มสนฟูแบบ Point-Cloud แสงไฟ Optical Bloom สายไฟเกลียวสีทองพันรอบต้น ลูกบอลแดงเงา กล่องของขวัญ 3 มิติ และรถเลื่อนซานต้ากับกวางเรนเดียร์บินวน 360° (ลากเมาส์หมุนมุมกล้องได้)',
+    'ต้นคริสต์มาส 3 มิติความละเอียดสูง 152×76 พร้อมพุ่มสนฟูแบบ Point-Cloud แสงไฟ Optical Bloom สายไฟเกลียวสีทองพันรอบต้น ลูกบอลแดงเงา กล่องของขวัญ 3 มิติ และรถม้าซานต้าบินโฉบเข้าฉาก วนรอบต้นไม้ 1 รอบ แล้วบินหายออกไป (ลากเมาส์หมุนมุมกล้องได้)',
   accentColor: '#34d399',
   secondaryColor: '#facc15',
   canvas: { cols: COLS, rows: ROWS },
   durationSec: 16,
-  previewTimeNorm: 0.78,
+  previewTimeNorm: 0.61,
   getPhaseInfo: getChristmas3DPhase,
   renderToGrid: renderChristmas3DCinema,
   // Metadata summary for Gallery stats
