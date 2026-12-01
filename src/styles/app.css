@@ -587,6 +587,46 @@ body {
   color: var(--accent-primary);
 }
 
+/* Cinema HD 3D HTML5 Canvas Styling */
+.card-preview--cinema {
+  padding: 0.45rem;
+  background: #05080f;
+}
+
+[data-theme='retro'] .card-preview--cinema {
+  background: #020b05;
+}
+
+.stage-canvas-wrap--cinema {
+  padding: 0.85rem;
+  background: #05080f;
+}
+
+[data-theme='retro'] .stage-canvas-wrap--cinema {
+  background: #020b05;
+}
+
+.ascii-canvas-3d {
+  display: block;
+  position: relative;
+  z-index: 1;
+  border-radius: calc(var(--radius-md) - 4px);
+}
+
+.ascii-canvas-3d--preview {
+  width: 100%;
+  max-width: 390px;
+  aspect-ratio: 540 / 490;
+  height: auto;
+}
+
+.ascii-canvas-3d--stage {
+  width: 100%;
+  max-width: min(740px, 68vh * 1.1);
+  aspect-ratio: 780 / 710;
+  height: auto;
+}
+
 /* Interactive 3D Orbit Stage HUD */
 .stage-canvas-wrap--3d {
   cursor: grab;

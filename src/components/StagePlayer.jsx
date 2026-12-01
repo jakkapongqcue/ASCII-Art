@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Box,
@@ -15,6 +15,7 @@ import {
   SkipForward,
 } from 'lucide-react';
 import AsciiCanvasView from './AsciiCanvasView';
+import AsciiCanvas3D from './AsciiCanvas3D';
 
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
 
@@ -25,7 +26,12 @@ export default function StagePlayer({
   onBack,
   onSelectArtwork,
 }) {
+  const isCinema3D = Boolean(artwork.isCinema3D);
+  const is3D = Boolean(artwork.is3D);
+  const totalFrames = artwork.frames.length;
+
   const [frameIndex, setFrameIndex] = useState(0);
+  const [cinemaTime, setCinemaTime] = useState(0); // 0.0 -> 1.0 continuous timeline
   const [isPlaying, setIsPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [isLooping, setIsLooping] = useState(true);
@@ -37,22 +43,14 @@ export default function StagePlayer({
   const [pitchOffset, setPitchOffset] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef({ active: false, lastX: 0, lastY: 0 });
+  const canvas3dRef = useRef(null);
 
-  const totalFrames = artwork.frames.length;
-  const is3D = Boolean(artwork.is3D && artwork.renderFrame);
   const hasCustomOrbit = Math.abs(yawOffset) > 0.01 || Math.abs(pitchOffset) > 0.01;
 
-  // Compute current frame (using live 3D re-render whenever user orbits camera)
-  const currentFrame = useMemo(() => {
-    if (is3D && hasCustomOrbit) {
-      return artwork.renderFrame(frameIndex, { yawOffset, pitchOffset });
-    }
-    return artwork.frames[frameIndex] || artwork.frames[0];
-  }, [artwork, is3D, hasCustomOrbit, frameIndex, yawOffset, pitchOffset]);
-
-  // Reset playback and 3D camera whenever selected artwork changes
+  // Reset state whenever selected artwork changes
   useEffect(() => {
     setFrameIndex(0);
+    setCinemaTime(0);
     setIsPlaying(true);
     setCopied(false);
     setYawOffset(0);
@@ -60,52 +58,91 @@ export default function StagePlayer({
     setIsDragging(false);
   }, [artwork.id]);
 
-  // Frame-accurate timer supporting per-frame durations & speed multiplier
+  // Continuous 60fps playback loop for Cinema HD 3D exhibits
   useEffect(() => {
-    if (!isPlaying) return undefined;
+    if (!isCinema3D || !isPlaying) return undefined;
 
-    const baseDuration = currentFrame?.durationMs ?? 320;
+    let rafId = 0;
+    let lastTs = performance.now();
+    const durationSec = artwork.durationSec || 16;
+
+    const tick = (now) => {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+
+      setCinemaTime((prev) => {
+        const next = prev + (dt * speed) / durationSec;
+        if (next < 1) return next;
+        if (isLooping) return next % 1;
+        setIsPlaying(false);
+        return 1;
+      });
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isCinema3D, isPlaying, speed, isLooping, artwork.durationSec]);
+
+  // Discrete frame-accurate timer for Classic 2D exhibits
+  useEffect(() => {
+    if (isCinema3D || !isPlaying) return undefined;
+
+    const current2D = artwork.frames[frameIndex] || artwork.frames[0];
+    const baseDuration = current2D?.durationMs ?? 320;
     const delay = Math.max(55, Math.round(baseDuration / speed));
 
     const timer = setTimeout(() => {
       setFrameIndex((prev) => {
-        if (prev + 1 < totalFrames) {
-          return prev + 1;
-        }
-        if (isLooping) {
-          return 0;
-        }
+        if (prev + 1 < totalFrames) return prev + 1;
+        if (isLooping) return 0;
         setIsPlaying(false);
         return prev;
       });
     }, delay);
 
     return () => clearTimeout(timer);
-  }, [isPlaying, frameIndex, currentFrame, speed, totalFrames, isLooping]);
+  }, [isCinema3D, isPlaying, frameIndex, artwork.frames, speed, totalFrames, isLooping]);
+
+  const current2DFrame = !isCinema3D ? artwork.frames[frameIndex] || artwork.frames[0] : null;
+  const currentPhase = isCinema3D
+    ? artwork.getPhaseInfo(cinemaTime)
+    : { label: current2DFrame.label, labelTh: current2DFrame.labelTh };
 
   const handleTogglePlay = useCallback(() => {
     setIsPlaying((prev) => {
-      if (!prev && frameIndex >= totalFrames - 1) {
-        setFrameIndex(0);
+      if (!prev) {
+        if (isCinema3D && cinemaTime >= 0.995) setCinemaTime(0);
+        if (!isCinema3D && frameIndex >= totalFrames - 1) setFrameIndex(0);
       }
       return !prev;
     });
-  }, [frameIndex, totalFrames]);
+  }, [isCinema3D, cinemaTime, frameIndex, totalFrames]);
 
   const handleReplay = useCallback(() => {
     setFrameIndex(0);
+    setCinemaTime(0);
     setIsPlaying(true);
   }, []);
 
   const handleStepPrev = useCallback(() => {
     setIsPlaying(false);
-    setFrameIndex((prev) => (prev - 1 + totalFrames) % totalFrames);
-  }, [totalFrames]);
+    if (isCinema3D) {
+      setCinemaTime((prev) => (prev - 0.025 + 1) % 1);
+    } else {
+      setFrameIndex((prev) => (prev - 1 + totalFrames) % totalFrames);
+    }
+  }, [isCinema3D, totalFrames]);
 
   const handleStepNext = useCallback(() => {
     setIsPlaying(false);
-    setFrameIndex((prev) => (prev + 1) % totalFrames);
-  }, [totalFrames]);
+    if (isCinema3D) {
+      setCinemaTime((prev) => (prev + 0.025) % 1);
+    } else {
+      setFrameIndex((prev) => (prev + 1) % totalFrames);
+    }
+  }, [isCinema3D, totalFrames]);
 
   const handleResetOrbit = useCallback(() => {
     setYawOffset(0);
@@ -114,13 +151,17 @@ export default function StagePlayer({
 
   const handleCopyFrame = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(currentFrame.lines.join('\n'));
+      const text = isCinema3D
+        ? canvas3dRef.current?.getPlainText() || ''
+        : current2DFrame.lines.join('\n');
+      if (!text) return;
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
       setCopied(false);
     }
-  }, [currentFrame]);
+  }, [isCinema3D, current2DFrame]);
 
   // Interactive 3D pointer drag handlers
   const handlePointerDown = useCallback(
@@ -145,8 +186,8 @@ export default function StagePlayer({
       dragRef.current.lastX = event.clientX;
       dragRef.current.lastY = event.clientY;
 
-      setYawOffset((prev) => prev + dx * 0.014);
-      setPitchOffset((prev) => Math.max(-0.75, Math.min(0.65, prev + dy * 0.01)));
+      setYawOffset((prev) => prev + dx * 0.012);
+      setPitchOffset((prev) => Math.max(-0.55, Math.min(0.6, prev + dy * 0.008)));
     },
     [is3D]
   );
@@ -188,6 +229,7 @@ export default function StagePlayer({
 
   const yawDeg = Math.round((yawOffset * 180) / Math.PI);
   const pitchDeg = Math.round((pitchOffset * 180) / Math.PI);
+  const pct = Math.round(cinemaTime * 100);
 
   return (
     <section className="stage-view" aria-label={`Playing ${artwork.title}`}>
@@ -209,8 +251,8 @@ export default function StagePlayer({
               onClick={() => onSelectArtwork(item.id)}
             >
               <span>{item.number}</span>
-              <span>{item.titleTh}</span>
-              {item.is3D && <span className="tab-badge-3d">3D</span>}
+              <span>{item.titleTh.replace(' (Cinema HD)', '')}</span>
+              {item.is3D && <span className="tab-badge-3d">3D HD</span>}
             </button>
           ))}
         </div>
@@ -225,7 +267,7 @@ export default function StagePlayer({
             {is3D && (
               <span className="badge-3d badge-3d--lg">
                 <Box size={12} />
-                VOLUMETRIC 3D
+                CINEMA 3D · BLOOM
               </span>
             )}
           </div>
@@ -247,19 +289,20 @@ export default function StagePlayer({
             </span>
             <span className="stage-meta-title">
               {theme === 'retro'
-                ? `RUN ./artworks/${artwork.id}.${is3D ? '3d.ascii' : 'ascii'}`
+                ? `RUN ./artworks/${artwork.id}.${isCinema3D ? 'cinema3d.py' : 'ascii'}`
                 : `EXHIBIT ${artwork.number} · ${artwork.subtitle}`}
             </span>
           </div>
 
           <span className="stage-meta-dim">
             {isPlaying ? '● PLAYING' : '❚❚ PAUSED'} · {artwork.canvas.cols}×
-            {artwork.canvas.rows} · {speed}×
+            {artwork.canvas.rows}
+            {isCinema3D ? ' · 60 FPS' : ''} · {speed}×
           </span>
         </div>
 
         <div
-          className={`stage-canvas-wrap${is3D ? ' stage-canvas-wrap--3d' : ''}${isDragging ? ' is-dragging' : ''}`}
+          className={`stage-canvas-wrap${is3D ? ' stage-canvas-wrap--3d' : ''}${isCinema3D ? ' stage-canvas-wrap--cinema' : ''}${isDragging ? ' is-dragging' : ''}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -289,23 +332,37 @@ export default function StagePlayer({
             </div>
           )}
 
-          <AsciiCanvasView
-            frame={currentFrame}
-            variant="stage"
-            is3D={is3D}
-            mono={monoMode}
-            ariaLabel={`${artwork.title} — ${currentFrame.label}`}
-          />
+          {isCinema3D ? (
+            <AsciiCanvas3D
+              ref={canvas3dRef}
+              artwork={artwork}
+              timeNorm={cinemaTime}
+              yawOffset={yawOffset}
+              pitchOffset={pitchOffset}
+              theme={theme}
+              mono={monoMode}
+              variant="stage"
+              ariaLabel={`${artwork.title} — ${currentPhase.label}`}
+            />
+          ) : (
+            <AsciiCanvasView
+              frame={current2DFrame}
+              variant="stage"
+              mono={monoMode}
+              ariaLabel={`${artwork.title} — ${currentPhase.label}`}
+            />
+          )}
         </div>
 
         <div className="stage-caption-bar">
           <div className="phase-label-group">
-            <span className="phase-label-th">{currentFrame.labelTh}</span>
-            <span className="phase-label-en">{currentFrame.label}</span>
+            <span className="phase-label-th">{currentPhase.labelTh}</span>
+            <span className="phase-label-en">{currentPhase.label}</span>
           </div>
           <span className="frame-counter-pill">
-            FRAME {String(frameIndex + 1).padStart(2, '0')} /{' '}
-            {String(totalFrames).padStart(2, '0')}
+            {isCinema3D
+              ? `TIMELINE ${String(pct).padStart(2, '0')}% · ${(cinemaTime * (artwork.durationSec || 16)).toFixed(1)}s`
+              : `FRAME ${String(frameIndex + 1).padStart(2, '0')} / ${String(totalFrames).padStart(2, '0')}`}
           </span>
         </div>
       </div>
@@ -317,25 +374,29 @@ export default function StagePlayer({
             className="stage-meta-dim"
             style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}
           >
-            {String(frameIndex + 1).padStart(2, '0')}
+            {isCinema3D ? `${pct}%` : String(frameIndex + 1).padStart(2, '0')}
           </span>
           <input
             type="range"
             min={0}
-            max={totalFrames - 1}
-            value={frameIndex}
+            max={isCinema3D ? 1000 : totalFrames - 1}
+            value={isCinema3D ? Math.round(cinemaTime * 1000) : frameIndex}
             onChange={(e) => {
               setIsPlaying(false);
-              setFrameIndex(Number(e.target.value));
+              if (isCinema3D) {
+                setCinemaTime(Number(e.target.value) / 1000);
+              } else {
+                setFrameIndex(Number(e.target.value));
+              }
             }}
             className="timeline-slider"
-            aria-label="เลื่อนตำแหน่งเฟรมแอนิเมชัน"
+            aria-label="เลื่อนตำแหน่งแอนิเมชัน"
           />
           <span
             className="stage-meta-dim"
             style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}
           >
-            {String(totalFrames).padStart(2, '0')}
+            {isCinema3D ? '100%' : String(totalFrames).padStart(2, '0')}
           </span>
         </div>
 
@@ -365,8 +426,8 @@ export default function StagePlayer({
               type="button"
               className="btn btn-icon"
               onClick={handleStepPrev}
-              title="เฟรมก่อนหน้า (←)"
-              aria-label="เฟรมก่อนหน้า"
+              title="ย้อนกลับ (←)"
+              aria-label="ย้อนกลับ"
             >
               <SkipBack size={15} />
             </button>
@@ -375,8 +436,8 @@ export default function StagePlayer({
               type="button"
               className="btn btn-icon"
               onClick={handleStepNext}
-              title="เฟรมถัดไป (→)"
-              aria-label="เฟรมถัดไป"
+              title="เดินหน้า (→)"
+              aria-label="เดินหน้า"
             >
               <SkipForward size={15} />
             </button>
@@ -439,7 +500,7 @@ export default function StagePlayer({
         </span>
         <span>
           <span className="kbd">←</span>
-          <span className="kbd">→</span>เลื่อนทีละเฟรม
+          <span className="kbd">→</span>เลื่อนจังหวะ
         </span>
         <span>
           <span className="kbd">R</span>เริ่มใหม่
